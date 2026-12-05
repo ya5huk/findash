@@ -1001,6 +1001,71 @@ class AccountingEngineTest(unittest.TestCase):
         )
         self.assertEqual(state.total_minor, Decimal("4000"))
 
+    def test_complete_read_closes_only_currencies_its_feed_reports(self):
+        # A custodian API's complete read cannot see the wrapper broker's local
+        # wallet: earlier ILS cash and an ILS-listed holding must survive it,
+        # while an unreported holding in the feed's own currency is closed.
+        con = self.open_database()
+        aid = account(con, "Wrapper", "brokerage", "ILS")
+        reported = security(con, "REPORTED", "USD")
+        gone = security(con, "GONE", "USD")
+        local = security(con, "LOCAL.TA", "ILS")
+        feed_id = con.execute(
+            "INSERT INTO account_feeds(account_id,provider,feed_type) VALUES(?,?,?)",
+            (aid, "custodian", "api"),
+        ).lastrowid
+        con.executemany(
+            """INSERT INTO trades(
+                   account_id,security_id,date,side,shares,price_minor,fees_minor,currency
+               ) VALUES(?,?,?,?,?,?,?,?)""",
+            [
+                (aid, gone, "2025-12-29", "buy", 5, 1_000, 0, "USD"),
+                (aid, local, "2025-12-30", "buy", 10, 9_000, 0, "ILS"),
+            ],
+        )
+        con.execute(
+            """INSERT INTO balances(account_id,as_of,component,amount_minor,currency)
+               VALUES(?,?,?,?,?)""",
+            (aid, "2026-01-01", "cash_ils", 14_773, "ILS"),
+        )
+        position = con.execute(
+            """INSERT INTO positions(
+                   account_id,security_id,as_of,quantity,market_price_minor,
+                   market_value_minor,currency
+               ) VALUES(?,?,?,?,?,?,?)""",
+            (aid, reported, "2026-02-01", 2, 2_000, 4_000, "USD"),
+        ).lastrowid
+        con.execute(
+            """INSERT INTO position_evidence(
+                   canonical_position_id,account_feed_id,source_key,observed_quantity,
+                   observed_price_minor,observed_value_minor,observed_currency,
+                   account_snapshot_complete
+               ) VALUES(?,?,?,?,?,?,?,1)""",
+            (position, feed_id, "complete:2026-02-01", 2, 2_000, 4_000, "USD"),
+        )
+        con.execute(
+            "INSERT INTO prices(security_id,date,close_minor,currency) VALUES(?,?,?,?)",
+            (local, "2026-02-01", 10_000, "ILS"),
+        )
+        con.execute(
+            "INSERT INTO fx_rates(date,base_currency,quote_currency,rate) VALUES(?,?,?,?)",
+            ("2026-02-01", "USD", "ILS", 4),
+        )
+
+        state = AccountingEngine(con).state_at("2026-02-01")
+
+        self.assertEqual(
+            {(row.ticker, row.quantity) for row in state.positions},
+            {("REPORTED", Decimal("2")), ("LOCAL.TA", Decimal("10"))},
+        )
+        ils_cash = next(row for row in state.rows if row.item_key == "cash_ils")
+        self.assertEqual(ils_cash.native_value_minor, Decimal("14773"))
+        self.assertEqual(ils_cash.coverage.anchor_date, "2026-01-01")
+        self.assertEqual(
+            AccountingEngine(con).security_quantities_at("2026-02-01"),
+            {reported: Decimal("2"), local: Decimal("10")},
+        )
+
     def test_complete_zero_position_snapshot_can_retire_aggregate_total(self):
         con = self.open_database()
         aid = account(con, "Broker", "brokerage", "ILS")

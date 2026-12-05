@@ -297,6 +297,7 @@ class AccountingEngine(BrokerageHoldingsMixin, EventReader):
             currencies.add(canonical_currency(account["currency"]))
 
         result: list[ValuationRow] = []
+        checkpoint_cache: dict = {}
         for currency in sorted(currencies):
             candidates = [
                 row for row in snapshots if canonical_currency(row["currency"]) == currency
@@ -316,12 +317,25 @@ class AccountingEngine(BrokerageHoldingsMixin, EventReader):
                 else None
             )
             # A reviewed complete account snapshot also says that an omitted cash
-            # currency was zero at that checkpoint. This matters when, for example,
-            # a USD deposit first appears after an explicitly empty ILS brokerage
-            # snapshot. A newer explicit currency balance still wins.
+            # currency it can see was zero at that checkpoint. This matters when,
+            # for example, a USD deposit first appears after an explicitly empty
+            # ILS brokerage snapshot. A newer explicit currency balance still wins.
             synthetic_complete_anchor = bool(
                 complete_account_date
                 and (not anchor or anchor["as_of"] < complete_account_date)
+                and self._checkpoint_covers(
+                    int(account["id"]),
+                    as_of,
+                    complete_account_date,
+                    currency,
+                    bool(anchor)
+                    or any(
+                        row["date"] <= complete_account_date
+                        and canonical_currency(row["currency"]) == currency
+                        for row in [*transactions, *trades]
+                    ),
+                    checkpoint_cache,
+                )
             )
             if synthetic_complete_anchor:
                 anchor = None

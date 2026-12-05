@@ -64,6 +64,75 @@ class BrokerageHoldingsMixin:
             return None
         return complete_date
 
+    def _complete_checkpoint_currencies(
+        self, account_id: int, as_of: str
+    ) -> Optional[set[str]]:
+        """Currencies the account's complete reads can vouch for; None means all.
+
+        A custodian API that marks its read complete still cannot see a wrapper
+        broker's local wallet (its own-currency cash and local-exchange holdings),
+        so its checkpoint covers only the currencies that feed has ever reported.
+        A complete read without a feed (a whole-account statement) covers all.
+        """
+
+        feeds: set[Optional[int]] = set()
+        for table, anchor, key in (
+            ("position_evidence", "positions", "canonical_position_id"),
+            ("balance_evidence", "balances", "canonical_balance_id"),
+        ):
+            feeds.update(
+                row[0]
+                for row in self.con.execute(
+                    f"""SELECT DISTINCT evidence.account_feed_id
+                          FROM {table} AS evidence
+                          JOIN {anchor} AS anchor ON anchor.id=evidence.{key}
+                         WHERE anchor.account_id=? AND anchor.as_of<=?
+                           AND evidence.account_snapshot_complete=1""",
+                    (account_id, as_of),
+                )
+            )
+        if None in feeds:
+            return None
+        marks = ",".join("?" * len(feeds))
+        return {
+            canonical_currency(row[0])
+            for row in self.con.execute(
+                f"""SELECT evidence.observed_currency FROM position_evidence AS evidence
+                      JOIN positions AS anchor ON anchor.id=evidence.canonical_position_id
+                     WHERE anchor.account_id=? AND evidence.account_feed_id IN ({marks})
+                    UNION
+                    SELECT evidence.observed_currency FROM balance_evidence AS evidence
+                      JOIN balances AS anchor ON anchor.id=evidence.canonical_balance_id
+                     WHERE anchor.account_id=? AND evidence.account_feed_id IN ({marks})""",
+                (account_id, *feeds, account_id, *feeds),
+            )
+        }
+
+    def _checkpoint_covers(
+        self,
+        account_id: int,
+        as_of: str,
+        complete_date: Optional[str],
+        currency: str,
+        has_history: bool,
+        cache: dict,
+    ) -> bool:
+        """Whether a complete checkpoint closes or anchors one omitted item.
+
+        An item first seen after the checkpoint is always anchored by it. An item
+        with earlier history is closed only when the checkpoint's feed vouches for
+        its currency; otherwise its own anchors and events stand.
+        """
+
+        if not complete_date:
+            return False
+        if not has_history:
+            return True
+        if "currencies" not in cache:
+            cache["currencies"] = self._complete_checkpoint_currencies(account_id, as_of)
+        currencies = cache["currencies"]
+        return currencies is None or canonical_currency(currency) in currencies
+
     def _position_snapshots(self, account_id: int, as_of: str) -> list[dict]:
         """Latest reported anchor for every security, not one account-wide date."""
 
@@ -148,13 +217,24 @@ class BrokerageHoldingsMixin:
             int(account["id"]), as_of
         )
         trades = self.trades(account["id"], as_of)
+        first_trade: dict[int, str] = {}
+        for trade in trades:
+            first_trade.setdefault(int(trade["security_id"]), trade["date"])
+        cache: dict = {}
         holdings: dict[int, Holding] = {}
         for snap in snapshots:
             # A newer reviewed account-wide snapshot says every omitted security
-            # was zero at that checkpoint. An older per-security row must not
-            # survive that explicit closure; any later trade will reopen it from
-            # a zero basis through the normal trade loop below.
-            if complete_account_date and snap["as_of"] < complete_account_date:
+            # it can see was zero at that checkpoint. An older per-security row
+            # must not survive that explicit closure; any later trade will reopen
+            # it from a zero basis through the normal trade loop below.
+            if (
+                complete_account_date
+                and snap["as_of"] < complete_account_date
+                and self._checkpoint_covers(
+                    int(account["id"]), as_of, complete_account_date,
+                    snap["currency"], True, cache,
+                )
+            ):
                 continue
             anchor_date = snap["as_of"]
             quantity = _decimal(snap["quantity"])
@@ -216,25 +296,33 @@ class BrokerageHoldingsMixin:
                 raise AccountingError(
                     "trade currency does not match the security currency"
                 )
-            holding = holdings.setdefault(
-                security_id,
-                Holding(
+            if security_id not in holdings:
+                anchor = (
+                    complete_account_date
+                    if self._checkpoint_covers(
+                        int(account["id"]), as_of, complete_account_date, currency,
+                        first_trade[security_id] <= (complete_account_date or ""),
+                        cache,
+                    )
+                    else None
+                )
+                holdings[security_id] = Holding(
                     security_id=security_id,
                     ticker=trade["ticker"],
                     currency=currency,
                     cost_minor=ZERO,
                     reporting_cost_minor=ZERO,
-                    anchor_date=complete_account_date,
-                    observed_through=complete_account_date,
+                    anchor_date=anchor,
+                    observed_through=anchor,
                     warnings=(
                         []
-                        if complete_account_date
+                        if anchor
                         else [
                             "no opening position snapshot; trade history may be partial"
                         ]
                     ),
-                ),
-            )
+                )
+            holding = holdings[security_id]
             if holding.currency != currency:
                 raise AccountingError(
                     "trade currency does not match the existing holding currency"
@@ -274,7 +362,7 @@ class BrokerageHoldingsMixin:
         FX rate is missing.
 
         Position snapshots anchor one security at a time. A reviewed complete
-        account snapshot also anchors omitted securities at zero; later canonical
+        account snapshot also anchors omitted securities it can see at zero; later canonical
         or still-unmigrated legacy trades advance the quantity exactly once through
         :class:`EventReader`.
         """
@@ -292,9 +380,21 @@ class BrokerageHoldingsMixin:
             )
             quantities: dict[int, Decimal] = {}
             anchors: dict[int, Optional[str]] = {}
+            trades = self.trades(int(account["id"]), as_of)
+            first_trade: dict[int, str] = {}
+            for trade in trades:
+                first_trade.setdefault(int(trade["security_id"]), trade["date"])
+            cache: dict = {}
             for row in snapshots:
                 security_id = int(row["security_id"])
-                if complete_date and str(row["as_of"]) < complete_date:
+                if (
+                    complete_date
+                    and str(row["as_of"]) < complete_date
+                    and self._checkpoint_covers(
+                        int(account["id"]), as_of, complete_date,
+                        row["currency"], True, cache,
+                    )
+                ):
                     # Preserve the zero anchor so only trades strictly after the
                     # complete checkpoint can reopen this omitted security.
                     quantities[security_id] = ZERO
@@ -302,9 +402,20 @@ class BrokerageHoldingsMixin:
                 else:
                     quantities[security_id] = _decimal(row["quantity"])
                     anchors[security_id] = str(row["as_of"])
-            for trade in self.trades(int(account["id"]), as_of):
+            for trade in trades:
                 security_id = int(trade["security_id"])
-                anchor = anchors.get(security_id, complete_date)
+                if security_id not in anchors:
+                    anchors[security_id] = (
+                        complete_date
+                        if self._checkpoint_covers(
+                            int(account["id"]), as_of, complete_date,
+                            trade["currency"],
+                            first_trade[security_id] <= (complete_date or ""),
+                            cache,
+                        )
+                        else None
+                    )
+                anchor = anchors[security_id]
                 if anchor and str(trade["date"]) <= anchor:
                     continue
                 quantity = _decimal(trade["shares"])
