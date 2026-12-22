@@ -74,6 +74,10 @@ These shape every decision in this project. Re-read them when you're about to wr
     └── node_modules/         ← gitignored
 ```
 
+### Private state lives only in the main checkout
+
+`data/`, `.secrets/` and `inbox/` are gitignored, so a git worktree has none of them. Every script resolves these paths from its own location, not the shell's cwd. In a worktree (`git rev-parse --git-common-dir` differs from `--git-dir`), run the **main checkout's** scripts by absolute path (`<main>/scripts/...`, with `<main>` = the first path of `git worktree list`), and read or write staging files under `<main>/inbox/`. Never conclude that the database, a secret or a staged file is missing because the worktree lacks it, and never create one there.
+
 ## One-time setup notes
 
 - `qpdf` is required to unlock payslip PDFs. Install: `sudo apt install -y qpdf`.

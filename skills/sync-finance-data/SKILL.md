@@ -13,6 +13,7 @@ Use judgment, not pattern-matching. Categorization, deduplication, and reconcili
 
 ## Where things live
 
+- **Running in a git worktree** (common for scheduled tasks): private state exists only in the main checkout. Follow "Private state lives only in the main checkout" in the repo's `CLAUDE.md` before the first command. Every path below is relative to that checkout.
 - Drive folder ID: the `[drive]` section of `.secrets/findash` (key `root_folder_id=…`, chmod 600). Folder structure: [`docs/drive-layout.md`](../../docs/drive-layout.md).
 - SQLite schema + conventions: [`docs/sqlite-schema.md`](../../docs/sqlite-schema.md)
 - Safe query/write gateway: [`docs/database-operations.md`](../../docs/database-operations.md)

@@ -12,6 +12,8 @@ import stat
 
 
 MAX_SECRETS_BYTES = 1024 * 1024
+# Anchored to the checkout, like every other script path, so the caller's cwd never matters.
+DEFAULT_PATH = Path(__file__).resolve().parents[2] / ".secrets" / "findash"
 
 
 _PLACEHOLDER_WORDS = {
@@ -70,7 +72,7 @@ def parse_ini(text):
     return out
 
 
-def read_ini(path=".secrets/findash"):
+def read_ini(path=DEFAULT_PATH):
     """Read the fixed private INI with bounded, no-follow file semantics."""
     candidate = Path(path)
     if candidate.parent.is_symlink() or candidate.is_symlink():
@@ -95,6 +97,6 @@ def read_ini(path=".secrets/findash"):
     return parse_ini(raw.decode("utf-8-sig"))
 
 
-def read_section(section, path=".secrets/findash"):
+def read_section(section, path=DEFAULT_PATH):
     """Return ``{key: value}`` for one section; an absent file yields ``{}``."""
     return read_ini(path).get(section, {})

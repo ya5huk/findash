@@ -80,6 +80,10 @@ class ReadSectionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "too large"):
             fs.read_section("ibkr", c)
 
+    def test_default_path_is_anchored_to_the_checkout_not_the_cwd(self):
+        checkout = Path(__file__).resolve().parents[2]
+        self.assertEqual(fs.DEFAULT_PATH, checkout / ".secrets" / "findash")
+
 
 if __name__ == "__main__":
     unittest.main()
