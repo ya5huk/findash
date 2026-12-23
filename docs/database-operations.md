@@ -121,8 +121,9 @@ event. When the user tells you a fact directly (no document), use
 
 Notes per intent:
 
-- **`cash`** — `same_as_event` attaches a second feed's observation to an existing
-  event (a list means one aggregate statement row covering several events).
+- **`cash`** — `same_as_event` attaches a second feed's observation, or an
+  adopted `{"transaction": id}` raw row, to an existing event (a list means one
+  aggregate statement row covering several events).
   `status: "needs_review"` keeps an uncertain row out of calculations.
 - **`transfer`** — `from`/`to` each take `account` plus optional `evidence`, `date`
   and `category`. A side with no evidence becomes an **expected leg**

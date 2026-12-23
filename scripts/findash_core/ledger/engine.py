@@ -414,13 +414,24 @@ class LedgerWriter(ReferenceIntents):
                 raise IntentError("adopted transaction does not match the stated facts")
             if raw["canonical_event_id"] is not None:
                 event = self._event(int(raw["canonical_event_id"]), "adopted transaction")
+                if same_as and int(event["id"]) not in same_as:
+                    raise IntentError("adopted transaction already supports a different event")
                 if not self._same_cash(event, facts):
                     raise IntentError("adopted transaction's event contradicts the stated facts")
                 return int(event["id"]), "unchanged"
             if raw["source_event_id"] is not None:
                 source_id = int(raw["source_event_id"])
-                existing = self._linked_canonical(source_id)
-                if existing is not None:
+                # Every role counts here: an aggregate link leaves canonical_event_id NULL.
+                linked = {
+                    int(row[0])
+                    for row in self.con.execute(
+                        "SELECT canonical_event_id FROM event_evidence WHERE source_event_id=?",
+                        (source_id,),
+                    )
+                }
+                if linked:
+                    if same_as and linked == set(same_as):
+                        return same_as[0], "unchanged"
                     raise IntentError("adopted transaction is already normalized elsewhere")
             else:
                 source_id, _ = self._source_event(
@@ -439,8 +450,13 @@ class LedgerWriter(ReferenceIntents):
                     "cash",
                     facts.occurred_on,
                 )
-            canonical_id = self.new_cash_event(facts, status=status, notes=notes)
-            self._link_evidence(canonical_id, source_id, "primary")
+            if same_as:
+                result, outcome = same_as[0], "linked"
+                pointer = self._link_same_as(same_as, facts, source_id)
+            else:
+                result, outcome = self.new_cash_event(facts, status=status, notes=notes), "created"
+                pointer = result
+                self._link_evidence(result, source_id, "primary")
             self.con.execute(
                 """UPDATE transactions
                       SET category=?,flow_type=?,component=?,
@@ -451,11 +467,11 @@ class LedgerWriter(ReferenceIntents):
                     facts.flow_type,
                     facts.component,
                     source_id,
-                    canonical_id,
+                    pointer,
                     raw["id"],
                 ),
             )
-            return canonical_id, "created"
+            return result, outcome
 
         source_id, created = self._source_event(evidence, "cash", facts.occurred_on)
         if not created:
@@ -470,15 +486,7 @@ class LedgerWriter(ReferenceIntents):
             return existing, "unchanged"
 
         if same_as:
-            role = "supporting" if len(same_as) == 1 else "aggregate"
-            for target in same_as:
-                event = self._event(target, "same_as_event")
-                if event["event_type"] != "cash" or event["account_id"] != facts.account["id"]:
-                    raise IntentError("same_as_event must be a cash event on the same account")
-                if role == "supporting" and not self._same_cash(event, facts):
-                    raise IntentError("same_as_event does not match the stated facts")
-                self._link_evidence(target, source_id, role)
-            pointer = same_as[0] if role == "supporting" else None
+            pointer = self._link_same_as(same_as, facts, source_id)
             self._raw_transaction(facts, evidence, source_id, pointer)
             return same_as[0], "linked"
 
@@ -486,6 +494,25 @@ class LedgerWriter(ReferenceIntents):
         self._link_evidence(canonical_id, source_id, "primary")
         self._raw_transaction(facts, evidence, source_id, canonical_id)
         return canonical_id, "created"
+
+    def _link_same_as(
+        self, same_as: list[int], facts: CashFacts, source_id: int
+    ) -> Optional[int]:
+        """Attach an observation to existing events; return the raw row's event pointer.
+
+        One target is a supporting observation of that event. Several targets mean
+        one aggregate row covering them all, so the raw row points at none of them.
+        """
+
+        role = "supporting" if len(same_as) == 1 else "aggregate"
+        for target in same_as:
+            event = self._event(target, "same_as_event")
+            if event["event_type"] != "cash" or event["account_id"] != facts.account["id"]:
+                raise IntentError("same_as_event must be a cash event on the same account")
+            if role == "supporting" and not self._same_cash(event, facts):
+                raise IntentError("same_as_event does not match the stated facts")
+            self._link_evidence(target, source_id, role)
+        return same_as[0] if role == "supporting" else None
 
     def _peek_cash(self, evidence: Evidence) -> Optional[int]:
         """The canonical event this evidence already resolves to, without writing."""

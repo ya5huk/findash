@@ -117,6 +117,59 @@ class CashIntentTests(LedgerFixture):
         self.assertEqual(self.count("canonical_events"), 1)
         self.assertEqual(self.count("transactions"), 2)
 
+    def legacy_row(self, amount_minor: int = -4250, date: str = "2026-10-03") -> int:
+        with self.con:
+            return self.con.execute(
+                """INSERT INTO transactions(account_id,date,amount_minor,currency,source_doc_id)
+                   VALUES (1,?,?,'ILS',5) RETURNING id""",
+                (date, amount_minor),
+            ).fetchone()[0]
+
+    def test_adopted_duplicate_row_links_to_existing_event(self) -> None:
+        self.apply(self.intent())
+        event_id = self.one("SELECT id FROM canonical_events")[0]
+        raw_id = self.legacy_row()
+        adopt = self.intent(evidence={"transaction": raw_id}, same_as_event=event_id)
+        self.assertEqual(self.apply(adopt), {"cash:linked": 1})
+        self.assertEqual(self.apply(adopt), {"cash:unchanged": 1})
+        self.assertEqual(self.count("canonical_events"), 1)
+        raw = self.one("SELECT * FROM transactions WHERE id=?", (raw_id,))
+        self.assertEqual(raw["canonical_event_id"], event_id)
+        roles = [
+            row[0]
+            for row in self.con.execute(
+                "SELECT evidence_role FROM event_evidence ORDER BY evidence_role"
+            )
+        ]
+        self.assertEqual(roles, ["primary", "supporting"])
+        counted = AccountingEngine(self.con).transactions(1, "2026-10-31")
+        self.assertEqual([row["amount_minor"] for row in counted], [-4250])
+
+    def test_adopted_aggregate_row_points_at_no_single_event(self) -> None:
+        self.apply(self.intent())
+        self.apply(self.intent(amount="-7.50", evidence={"document": "doc-bank", "row": 8}))
+        ids = [row[0] for row in self.con.execute("SELECT id FROM canonical_events ORDER BY id")]
+        raw_id = self.legacy_row(-5000)
+        adopt = self.intent(amount="-50", evidence={"transaction": raw_id}, same_as_event=ids)
+        self.assertEqual(self.apply(adopt), {"cash:linked": 1})
+        self.assertEqual(self.apply(adopt), {"cash:unchanged": 1})
+        self.assertEqual(self.count("canonical_events"), 2)
+        raw = self.one("SELECT * FROM transactions WHERE id=?", (raw_id,))
+        self.assertIsNone(raw["canonical_event_id"])
+        self.assertIsNotNone(raw["source_event_id"])
+
+    def test_adopted_row_must_match_the_event(self) -> None:
+        self.apply(self.intent())
+        event_id = self.one("SELECT id FROM canonical_events")[0]
+        raw_id = self.legacy_row(-4251)
+        with self.assertRaisesRegex(IntentError, "does not match"):
+            self.apply(
+                self.intent(
+                    amount="-42.51", evidence={"transaction": raw_id}, same_as_event=event_id
+                )
+            )
+        self.assertEqual(self.count("canonical_events"), 1)
+
     def test_brokerage_cash_gets_currency_component(self) -> None:
         self.apply(
             self.intent(
