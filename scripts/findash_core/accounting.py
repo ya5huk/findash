@@ -215,11 +215,17 @@ class AccountingEngine(BrokerageHoldingsMixin, EventReader):
             for trade in eligible_trades:
                 if trade.get("cash_linked"):
                     continue
-                gross = _decimal(trade["shares"]) * _decimal(trade["price_minor"])
-                fees = _decimal(trade["fees_minor"] or 0)
-                amount += -gross - fees if trade["side"] == "buy" else gross - fees
+                amount += self.trade_cash(trade)
                 derived_trade_count += 1
         return amount, suppressed_legacy_cash, derived_trade_count
+
+    @staticmethod
+    def trade_cash(trade: dict) -> Decimal:
+        """Signed cash effect of one trade, in minor units."""
+
+        gross = _decimal(trade["shares"]) * _decimal(trade["price_minor"])
+        fees = _decimal(trade["fees_minor"] or 0)
+        return -gross - fees if trade["side"] == "buy" else gross - fees
 
     def brokerage_cash_movement_between(
         self,

@@ -155,6 +155,69 @@ class FundingReconcileTests(ReconcileFixture):
         self.assertFalse(any(item["escalate"] for item in result["open_items"]))
 
 
+class SameDayTradeTests(ReconcileFixture):
+    """A trade is dated by day, so it can fall after that day's snapshot."""
+
+    def trade(self, key: str = "t-1", side: str = "buy", price: str = "50", **extra) -> dict:
+        return {
+            "type": "trade", "account": "Broker", "date": "2026-10-20", "ticker": "SPY",
+            "side": side, "shares": "2", "price": price, "currency": "USD", "fees": "5",
+            "evidence": {"feed": "broker", "key": key}, **extra,
+        }
+
+    def gaps(self, today: str = "2026-10-26") -> list[tuple[str, str]]:
+        return [
+            (item["detail"]["to"], item["detail"]["amount"])
+            for item in self.reconcile(today)["open_items"]
+            if item["kind"] == "unexplained_cash"
+        ]
+
+    def test_trade_after_the_snapshot_is_not_a_gap(self) -> None:
+        for side, after in (("buy", 89_500), ("sell", 109_500)):
+            with self.subTest(side=side):
+                self.setUp()
+                self.apply(self.trade(side=side))
+                self.cash_snapshots(
+                    ("2026-10-19", 100_000), ("2026-10-20", 100_000), ("2026-10-21", after)
+                )
+                self.assertEqual(self.gaps(), [])
+
+    def test_trade_before_the_snapshot_still_balances(self) -> None:
+        self.apply(self.trade())
+        self.cash_snapshots(("2026-10-19", 100_000), ("2026-10-20", 89_500), ("2026-10-21", 89_500))
+        self.assertEqual(self.gaps(), [])
+
+    def test_only_the_later_of_two_trades_moves(self) -> None:
+        self.apply(self.trade(), self.trade("t-2", price="100"))
+        self.cash_snapshots(("2026-10-19", 100_000), ("2026-10-20", 89_500), ("2026-10-21", 69_000))
+        self.assertEqual(self.gaps(), [])
+
+    def test_trade_at_the_window_edge_keeps_its_first_half(self) -> None:
+        self.apply(self.trade())
+        self.cash_snapshots(("2026-10-19", 100_000), ("2026-10-20", 100_000), ("2026-10-21", 89_500))
+        # 45 days before this date is 2026-10-21, so the first half is outside the window.
+        self.assertEqual(self.gaps(today="2026-12-05"), [])
+
+    def test_real_gap_next_to_a_trade_stays_open(self) -> None:
+        self.apply(self.trade())
+        self.cash_snapshots(("2026-10-19", 100_000), ("2026-10-20", 100_000), ("2026-10-21", 82_500))
+        self.assertEqual(self.gaps(), [("2026-10-21", "-70 USD")])
+
+    def test_trade_cash_that_never_moves_stays_open(self) -> None:
+        self.apply(self.trade())
+        self.cash_snapshots(
+            ("2026-10-19", 100_000), ("2026-10-20", 100_000), ("2026-10-21", 100_000)
+        )
+        self.assertEqual(self.gaps(), [("2026-10-20", "105 USD")])
+
+    def test_gap_without_a_same_day_trade_stays_open(self) -> None:
+        self.apply(self.trade(date="2026-10-18"))
+        self.cash_snapshots(
+            ("2026-10-19", 100_000), ("2026-10-20", 110_500), ("2026-10-21", 100_000)
+        )
+        self.assertEqual(len(self.gaps()), 2)
+
+
 class DividendReconcileTests(ReconcileFixture):
     def setUp(self) -> None:
         super().setUp()

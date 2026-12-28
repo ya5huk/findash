@@ -167,7 +167,9 @@ python3 scripts/findash_db.py reconcile [--today YYYY-MM-DD] [--dry-run]
    held shares, net = shares × per-share × (1 − withholding learned from that
    account's history, default 25%).
 3. Measures **unexplained brokerage cash**: per cash currency, the change between
-   consecutive snapshots minus every recorded movement between them.
+   consecutive snapshots minus every recorded movement between them. A trade made
+   after its day's snapshot counts in the next interval when that closes a gap;
+   the total never changes, so a real gap stays open.
 4. Auto-confirms a residual only when exactly one explanation fits: an expected
    transfer in the same currency; an expected transfer in another currency whose
    implied rate is within the FX band (1% better to 2.5% worse than market), which

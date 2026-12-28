@@ -7,7 +7,7 @@ stays open for Claude to resolve with intents.
 from __future__ import annotations
 
 from collections import Counter
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from fractions import Fraction
@@ -16,7 +16,7 @@ import statistics
 from typing import Optional
 
 from findash_core.accounting import AccountingEngine
-from findash_core.currencies import minor_to_major
+from findash_core.currencies import canonical_currency, minor_to_major
 from findash_core.errors import AccountingError
 
 from .engine import CashFacts, LedgerWriter
@@ -62,6 +62,23 @@ class Residual:
     start: str
     end: str
     amount_minor: int
+
+
+@dataclass(frozen=True)
+class CashInterval:
+    """Cash change between two consecutive snapshots that no event explains."""
+
+    start: str
+    end: str
+    unexplained: Decimal
+    trades: int
+
+    @property
+    def is_open(self) -> bool:
+        return abs(self.unexplained) > max(1, self.trades)
+
+    def shifted(self, cash: Decimal, trades: int) -> CashInterval:
+        return replace(self, unexplained=self.unexplained + cash, trades=self.trades + trades)
 
 
 @dataclass(frozen=True)
@@ -238,33 +255,73 @@ class Reconciler:
                     ORDER BY currency,as_of""",
                 (account["id"], self.today),
             ).fetchall()
+            trades = engine.trades(int(account["id"]), self.today)
             by_currency: dict[str, list[sqlite3.Row]] = {}
             for row in snapshots:
                 by_currency.setdefault(row["currency"], []).append(row)
             for currency, rows in by_currency.items():
-                for before, after in zip(rows, rows[1:]):
-                    if after["as_of"] < self.since:
-                        continue
+                intervals: list[CashInterval] = []
+                pairs = list(zip(rows, rows[1:]))
+                first = sum(after["as_of"] < self.since for _, after in pairs)
+                # One interval before the window, so a trade on its edge keeps both halves.
+                for before, after in pairs[max(0, first - 1) :]:
                     try:
-                        movement, trades = engine.brokerage_cash_movement_between(
+                        movement, trade_count = engine.brokerage_cash_movement_between(
                             int(account["id"]), currency, before["as_of"], after["as_of"]
                         )
                     except AccountingError:
                         continue
-                    residual = (
-                        Decimal(after["amount_minor"]) - Decimal(before["amount_minor"]) - movement
-                    )
-                    if abs(residual) > max(1, trades):
-                        result.append(
-                            Residual(
-                                account_id=int(account["id"]),
-                                currency=currency,
-                                start=before["as_of"],
-                                end=after["as_of"],
-                                amount_minor=int(residual.to_integral_value(ROUND_HALF_UP)),
-                            )
+                    change = Decimal(after["amount_minor"]) - Decimal(before["amount_minor"])
+                    intervals.append(
+                        CashInterval(
+                            before["as_of"], after["as_of"], change - movement, trade_count
                         )
+                    )
+                self._move_trades_after_snapshot(
+                    intervals,
+                    [
+                        trade
+                        for trade in trades
+                        if canonical_currency(trade["currency"]) == canonical_currency(currency)
+                        and not trade.get("cash_linked")
+                    ],
+                )
+                result.extend(
+                    Residual(
+                        account_id=int(account["id"]),
+                        currency=currency,
+                        start=interval.start,
+                        end=interval.end,
+                        amount_minor=int(interval.unexplained.to_integral_value(ROUND_HALF_UP)),
+                    )
+                    for interval in intervals
+                    if interval.is_open and interval.end >= self.since
+                )
         return result
+
+    @staticmethod
+    def _move_trades_after_snapshot(intervals: list[CashInterval], trades: list[dict]) -> None:
+        """Count a trade made after that day's snapshot in the next interval.
+
+        Trades and snapshots carry dates, not times. Moving a trade never changes
+        the total unexplained cash, so a real gap stays open in one of the intervals.
+        """
+
+        for index in range(len(intervals) - 1):
+            before, after = intervals[index : index + 2]
+            if before.end != after.start:
+                continue
+            cash = [
+                AccountingEngine.trade_cash(trade) for trade in trades if trade["date"] == before.end
+            ]
+            # shortcut: tries the whole day or one trade, add subsets if days with
+            # several trades split around the snapshot start to show up.
+            for moved in [cash, *([amount] for amount in cash)]:
+                total = sum(moved, Decimal(0))
+                pair = [before.shifted(total, -len(moved)), after.shifted(-total, len(moved))]
+                if sum(item.is_open for item in pair) < before.is_open + after.is_open:
+                    intervals[index : index + 2] = pair
+                    break
 
     def _expected_inflows(self, residual: Residual) -> list[sqlite3.Row]:
         return self.con.execute(
