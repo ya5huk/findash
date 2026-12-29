@@ -90,6 +90,7 @@ FinDash keeps data updates and output independent:
 | `/findash:sync-finance-data` | Yes | Runs every configured source, ingests/reconciles SQLite, refreshes reference data, and attempts the weekly backup. |
 | `/findash:fetch-bank-data` | Optional | Uses `israeli-bank-scrapers` to pull fresh Hapoalim and Cal data into local staging for sync. |
 | `/findash:fetch-investments` | Optional | Ingests IBKR trade history plus a reconciliation snapshot. The full sync attempts it best-effort; sessions without the connector skip it. |
+| `/findash:fetch-chatter` | Optional | Says which holdings are being mentioned much more than usual, using AssetFeed daily counts. Sends only ticker symbols and needs `ASSETFEED_API_KEY`. |
 | `/findash:findash-doctor` | Recommended | Audits local setup and auto-fixes safe missing pieces. |
 
 Skills live in [`skills/`](skills) and the plugin manifest in [`.claude-plugin/`](.claude-plugin). Claude Code loads them when you run `claude --plugin-dir .` from the repo root.
