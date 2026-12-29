@@ -118,6 +118,7 @@ Skills are invoked as `/findash:<skill>`; the phrases below also trigger them by
 - **"fetch bank data"** / **"pull from bank"** / **"fetch hapoalim"** / **"fetch cal"** / **"fetch credit card"** / **"pull from cal"** → `fetch-bank-data` skill
 - **"fetch investments"** / **"fetch ibkr"** / **"fetch interactive brokers"** / **"pull portfolio"** / **"snapshot ibkr"** → `fetch-investments` skill
 - **"sync finance"** / **"sync my finance"** / **"ingest new docs"** → `sync-finance-data` skill
+- **"fetch chatter"** / **"who is talking about my holdings"** → `fetch-chatter` skill (optional; prints only, sends ticker symbols to AssetFeed)
 - **"doctor"** / **"finance doctor"** / **"check finance setup"** / **"what's missing"** → `findash-doctor` skill
 - **"set up findash"** / **"onboard"** / **"first-time setup"** / **"configure findash"** → `setup` skill
 

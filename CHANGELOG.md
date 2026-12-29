@@ -7,6 +7,10 @@ plugin manifest (`.claude-plugin/plugin.json`).
 ## [Unreleased]
 
 ### Added
+- **Optional `fetch-chatter` skill.** Says which held tickers are being mentioned
+  much more than usual, from AssetFeed daily counts for the last 7 days (delayed;
+  `--days` asks for more).
+  Sends only ticker symbols, writes nothing, and skips without `ASSETFEED_API_KEY`.
 - **Ledger engine: typed intents are the only write path.** Claude describes what
   a source says — money (`cash`, `transfer`, `fx_conversion`, `trade`,
   `trade_settlement`, `dividend`, `confirm`, `exclude`) and reference data
