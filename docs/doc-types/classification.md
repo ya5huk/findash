@@ -15,16 +15,17 @@ Choose `flow_type` with judgment during ingestion. Rendering never decides that 
 |---|---|---|
 | Consumption or service cost | `expense` | `groceries`, `rent`, `fee`, `travel` |
 | Earned/received value | `income` | `salary`, `interest`, recorded `dividend` |
-| Movement between owned accounts | `transfer` | `card_payment`, `savings_deposit`, brokerage funding |
+| Movement between two tracked accounts | `transfer` | `card_payment`, `savings_deposit`, brokerage funding |
 | Trade-related cash/evidence | `investment` | `securities_buy`, `securities_sell`, `realized_gain` |
 | Posted tax | `tax` | `income_tax`, `dividend_tax`, `capital_gains_tax` |
-| Reversal of prior spend | `refund` | `refund`, merchant reversal |
+| Reversal of prior spend, or money back from an untracked wallet | `refund` | `refund`, merchant reversal, `bit_withdrawal` |
 | Non-income external receipt or unresolved cash flow | `other` | loan principal returned, neutral receipt |
 
 Notes:
 - `card_payment` is an internal transfer, not an expense. Merchant-level card charges are separate expense events.
 - `שיק` rows on checking carry no payee. Use amount band, cadence and sequential references to identify a recurring rent cheque (`category='rent', flow_type='expense'`). If evidence remains unclear, keep a neutral category with `flow_type='other'` and flag it rather than declaring every cheque non-expense.
 - A P2P provider name does not determine `flow_type`: outbound spending, an owned-account transfer and inbound reimbursement have different meanings.
+- `transfer` needs both sides to be tracked accounts. When the user withdraws their own balance from a P2P wallet that is not a tracked account (e.g. Bit), the ledger never saw that money arrive, so default to `flow_type='refund'` with a display category such as `bit_withdrawal`. Use `income` only when the user says the money was earned or a gift.
 - A new display category needs no renderer edit; its `flow_type` carries the accounting meaning.
 
 ## Judgment calls
